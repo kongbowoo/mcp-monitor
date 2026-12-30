@@ -170,116 +170,58 @@ class Database {
    * 获取调用关系图数据
    */
   getGraphData(sessionId = null, options = {}) {
-    // 当没有指定 sessionId 时，返回空数据
-    if (!sessionId) {
-      return {
-        nodes: [],
-        links: [],
-        analysis: null,
-      };
-    }
+    if (!sessionId) return { nodes: [], links: [], analysis: null };
 
-    const allCalls = this.getAllCalls();
+    const calls = this.getAllCalls()
+      .filter(call => call.context?.sessionId === sessionId)
+      .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+    const analysis = analyzeChain(calls, options);
+    const closures = new Set(analysis.loops.map(loop => loop.index));
+    if (!calls.length) return { nodes: [], links: [], analysis };
+
     const nodes = new Map();
     const links = new Map();
+    const sessionNodeId = JSON.stringify(["session", sessionId]);
+    const toolId = tool => JSON.stringify(["tool", sessionId, tool]);
 
-    // 按会话分组调用
-    const sessions = new Map();
-    allCalls.forEach((call) => {
-      const callSessionId = call.context?.sessionId;
-      if (sessionId && callSessionId !== sessionId) {
-        return; // 只返回指定会话的调用数据
-      }
-      if (!sessions.has(callSessionId)) {
-        sessions.set(callSessionId, []);
-      }
-      sessions.get(callSessionId).push(call);
+    nodes.set(sessionNodeId, {
+      id: sessionNodeId,
+      type: "session",
+      label: `Session: ${sessionId.substring(0, 8)}...`,
+      count: calls.length,
+      tools: [...new Set(calls.map(call => call.tool))],
     });
 
-    // 对每个会话的调用按时间排序
-    sessions.forEach((calls) => {
-      calls.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-    });
-
-    const analysis = analyzeChain(sessions.get(sessionId) || [], options);
-    const loopsByIndex = new Map(analysis.loops.map((loop) => [loop.index, loop]));
-
-    // 为每个会话创建拓扑链路
-    sessions.forEach((calls, callSessionId) => {
-      // 添加会话节点
-      if (!nodes.has(callSessionId)) {
-        nodes.set(callSessionId, {
-          id: callSessionId,
-          type: "session",
-          label: `Session: ${callSessionId.substring(0, 8)}...`,
-          count: calls.length,
-          tools: new Set(),
+    calls.forEach((call, index) => {
+      const target = toolId(call.tool);
+      if (!nodes.has(target)) {
+        nodes.set(target, {
+          id: target, type: "tool", label: call.tool, count: 0,
+          server: call.server, sessionId, timestamp: call.timestamp,
         });
       }
+      nodes.get(target).count++;
 
-      // 添加工具节点（每个工具调用都创建独立节点，按时间顺序显示）
-      calls.forEach((call, index) => {
-        const toolNodeId = `${callSessionId}__${call.tool}__${index}`;
-        nodes.set(toolNodeId, {
-          id: toolNodeId,
-          type: "tool",
-          label: call.tool,
-          count: 1,
-          server: call.server,
-          sessionId: callSessionId,
+      const source = index === 0 ? sessionNodeId : toolId(calls[index - 1].tool);
+      const key = JSON.stringify([source, target]);
+      if (!links.has(key)) {
+        links.set(key, {
+          source, target, count: 0, loopCount: 0, isLoop: false,
+          type: index === 0 ? "starts" : "followedBy",
           timestamp: call.timestamp,
-          loop: loopsByIndex.has(index),
-          loopNumber: loopsByIndex.get(index)?.count || 0,
         });
-        nodes.get(callSessionId).tools.add(call.tool);
-      });
-
-      // 添加会话到第一个工具的连接
-      if (calls.length > 0) {
-        const firstToolNodeId = `${callSessionId}__${calls[0].tool}__0`;
-        const sessionToolLinkKey = `${callSessionId}->${firstToolNodeId}`;
-        if (!links.has(sessionToolLinkKey)) {
-          links.set(sessionToolLinkKey, {
-            source: callSessionId,
-            target: firstToolNodeId,
-            count: 1,
-            type: "starts",
-            timestamp: calls[0].timestamp,
-          });
-        }
       }
-      // 添加工具调用之间的时序连接（按时间顺序连接每个工具调用节点）
-      for (let i = 0; i < calls.length - 1; i++) {
-        const currentCall = calls[i];
-        const nextCall = calls[i + 1];
-        const currentToolNodeId = `${callSessionId}__${currentCall.tool}__${i}`;
-        const nextToolNodeId = `${callSessionId}__${nextCall.tool}__${i + 1}`;
-
-        const toolLinkKey = `${currentToolNodeId}->${nextToolNodeId}`;
-        if (!links.has(toolLinkKey)) {
-          links.set(toolLinkKey, {
-            source: currentToolNodeId,
-            target: nextToolNodeId,
-            count: 1,
-            type: "followedBy",
-            timestamp: nextCall.timestamp,
-            isLoop: loopsByIndex.has(i + 1),
-            loopNumber: loopsByIndex.get(i + 1)?.count || 0,
-          });
-        }
-      }
-    });
-
-    // 转换 Set 为数组
-    nodes.forEach((node) => {
-      if (node.tools) {
-        node.tools = Array.from(node.tools);
+      const edge = links.get(key);
+      edge.count++;
+      if (closures.has(index)) {
+        edge.loopCount++;
+        edge.isLoop = true;
       }
     });
 
     return {
-      nodes: Array.from(nodes.values()),
-      links: Array.from(links.values()),
+      nodes: [...nodes.values()],
+      links: [...links.values()],
       analysis,
     };
   }

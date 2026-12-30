@@ -529,3 +529,6 @@ canvas {
 .chain-anomaly { color:#b91c1c; font-weight:700; }
 .anomaly-entry { display:block; width:100%; text-align:left; border:1px solid #fecaca; background:#fff7f7; color:#7f1d1d; padding:10px; margin:6px 0; border-radius:6px; cursor:pointer; overflow-wrap:anywhere; }
 .anomaly-entry:hover { background:#fee2e2; }
+
+#graphContainer { height: 400px; }
+.graph-legend { color: #64748b; font-size: 12px; margin: 0 0 8px; }

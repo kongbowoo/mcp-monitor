@@ -485,6 +485,7 @@ class MCPMonitor {
   }
 
   renderCallGraph(graphData) {
+    this.graphSimulation?.stop();
     const svg = d3.select("#callGraph");
     svg.selectAll("*").remove();
 
@@ -541,37 +542,71 @@ class MCPMonitor {
       }
     });
 
-    // 创建力导向图
-    const simulation = d3
-      .forceSimulation(graphData.nodes)
-      .force(
-        "link",
-        d3
-          .forceLink(graphData.links)
-          .id((d) => d.id)
-          .distance(150), // 调整链接距离
-      )
-      .force("charge", d3.forceManyBody().strength(-500)) // 调整排斥力
-      .force("center", d3.forceCenter(width / 2, height / 2))
-      .force("collision", d3.forceCollide().radius(40)); // 调整碰撞检测半径
+    // Resolve IDs once; opposite directions are separate edges.
+    const byId = new Map(graphData.nodes.map(node => [node.id, node]));
+    const edgeKeys = new Set(graphData.links.map(d => JSON.stringify([d.source, d.target])));
+    graphData.links.forEach(d => {
+      d.reciprocal = d.source !== d.target &&
+        edgeKeys.has(JSON.stringify([d.target, d.source]));
+      d.source = byId.get(d.source);
+      d.target = byId.get(d.target);
+    });
 
-    // 绘制连接线
-    const links = g
-      .append("g")
-      .selectAll("line")
-      .data(graphData.links)
-      .enter()
-      .append("line")
-      .attr("stroke", (d) => {
-        if (d.type === "starts") return "#667eea";
-        if (d.isLoop) return "#dc2626";
-        if (d.type === "followedBy") return "#f093fb";
-        if (d.type === "runsOn") return "#4facfe";
-        return "#999";
-      })
-      .attr("stroke-opacity", (d) => d.isLoop ? 1 : 0.6)
-      .attr("stroke-dasharray", (d) => d.isLoop ? "6,4" : null)
-      .attr("stroke-width", (d) => d.isLoop ? 3.5 : Math.sqrt(d.count) * 2);
+    const simulation = d3.forceSimulation(graphData.nodes)
+      .force("link", d3.forceLink(graphData.links.filter(d => d.source !== d.target))
+        .id(d => d.id).distance(150))
+      .force("charge", d3.forceManyBody().strength(-500))
+      .force("center", d3.forceCenter(width / 2, height / 2))
+      .force("collision", d3.forceCollide().radius(40));
+    this.graphSimulation = simulation;
+
+    const color = d => d.isLoop ? "#dc2626" : d.type === "starts" ? "#667eea" : "#64748b";
+    const markerId = d => d.isLoop ? "loop-arrow" : d.type === "starts" ? "start-arrow" : "call-arrow";
+    const defs = svg.append("defs");
+    [["loop-arrow", "#dc2626"], ["start-arrow", "#667eea"], ["call-arrow", "#64748b"]]
+      .forEach(([id, fill]) => {
+        defs.append("marker")
+          .attr("id", id).attr("viewBox", "0 0 10 10")
+          .attr("refX", 10).attr("refY", 5)
+          .attr("markerWidth", 10).attr("markerHeight", 10)
+          .attr("markerUnits", "userSpaceOnUse").attr("orient", "auto")
+          .append("path").attr("d", "M0,0 L10,5 L0,10 Z").attr("fill", fill);
+      });
+
+    // Curved reciprocal edges keep both arrowheads and labels distinct.
+    // A self-call is drawn as a loop above the same node.
+    const geometry = d => {
+      const {x: sx, y: sy} = d.source;
+      const {x: tx, y: ty} = d.target;
+      if (d.source === d.target) {
+        return {
+          path: `M${sx+11},${sy-13} C${sx+48},${sy-66} ${sx-48},${sy-66} ${sx-11},${sy-13}`,
+          x: sx, y: sy-56,
+        };
+      }
+      const dx = tx-sx, dy = ty-sy, length = Math.hypot(dx, dy) || 1;
+      const bend = d.reciprocal ? Math.min(48, length * 0.27) : 0;
+      const cx = (sx+tx)/2 - dy/length*bend;
+      const cy = (sy+ty)/2 + dx/length*bend;
+      const startLength = Math.hypot(cx-sx, cy-sy) || 1;
+      const endLength = Math.hypot(tx-cx, ty-cy) || 1;
+      const x1 = sx + (cx-sx)/startLength*17, y1 = sy + (cy-sy)/startLength*17;
+      const x2 = tx - (tx-cx)/endLength*17, y2 = ty - (ty-cy)/endLength*17;
+      return {
+        path: `M${x1},${y1} Q${cx},${cy} ${x2},${y2}`,
+        x: (x1+2*cx+x2)/4, y: (y1+2*cy+y2)/4-5,
+      };
+    };
+
+    const links = g.append("g").selectAll("path")
+      .data(graphData.links).join("path")
+      .attr("fill", "none")
+      .attr("stroke", color)
+      .attr("stroke-dasharray", d => d.isLoop ? "6,4" : null)
+      .attr("stroke-width", d => d.isLoop ? 3 : Math.min(4, 1.5 + Math.log2(d.count)))
+      .attr("marker-end", d => `url(#${markerId(d)})`);
+    links.append("title").text(d =>
+      `${d.source.label} → ${d.target.label}：调用 ${d.count} 次，环路闭合 ${d.loopCount} 次`);
 
     // 绘制节点
     const node = g
@@ -581,8 +616,6 @@ class MCPMonitor {
       .enter()
       .append("circle")
       .attr("r", 15) // 所有节点大小一致
-      .attr("stroke", d => d.loop ? "#dc2626" : "none")
-      .attr("stroke-width", d => d.loop ? 3 : 0)
       .attr("fill", (d) => {
         if (d.type === "server") return "#667eea";
         if (d.type === "session") return "#f093fb";
@@ -608,7 +641,7 @@ class MCPMonitor {
       .text((d) => {
         // 工具节点显示工具名 + 调用次数
         if (d.type === "tool") {
-          return `${d.label} (${d.count})${d.loop ? ` ↻${d.loopNumber}` : ""}`;
+          return `${d.label} (${d.count})`;
         }
         return d.label;
       })
@@ -623,33 +656,25 @@ class MCPMonitor {
       .enter()
       .append("text")
       .attr("text-anchor", "middle")
-      .style("font-size", "10px")
-      .style("fill", "#666");
+      .style("font-size", "12px")
+      .style("fill", color)
+      .style("font-weight", "bold")
+      .style("paint-order", "stroke")
+      .style("stroke", "#f7fafc")
+      .style("stroke-width", "4px")
+      .text(d => d.isLoop && d.loopCount !== d.count
+        ? `${d.count} (环路 ${d.loopCount})` : d.count);
 
-    // 更新位置，添加边界约束
     simulation.on("tick", () => {
-      // 约束节点在边界内
-      graphData.nodes.forEach((node) => {
+      graphData.nodes.forEach(node => {
         node.x = Math.max(padding, Math.min(width - padding, node.x));
-        node.y = Math.max(padding, Math.min(height - padding, node.y));
+        node.y = Math.max(padding + 16, Math.min(height - padding, node.y));
       });
 
-      links
-        .attr("x1", (d) => d.source.x)
-        .attr("y1", (d) => d.source.y)
-        .attr("x2", (d) => d.target.x)
-        .attr("y2", (d) => d.target.y);
-
-      node.attr("cx", (d) => d.x).attr("cy", (d) => d.y);
-
-      labels.attr("x", (d) => d.x).attr("y", (d) => d.y);
-
-      linkLabels
-        .attr("x", (d) => (d.source.x + d.target.x) / 2)
-        .attr("y", (d) => (d.source.y + d.target.y) / 2)
-        .text((d) => d.isLoop ? `↻ ${d.loopNumber}` : d.count)
-        .style("fill", d => d.isLoop ? "#b91c1c" : "#666")
-        .style("font-weight", d => d.isLoop ? "bold" : "normal");
+      links.attr("d", d => geometry(d).path);
+      node.attr("cx", d => d.x).attr("cy", d => d.y);
+      labels.attr("x", d => d.x).attr("y", d => d.y);
+      linkLabels.attr("x", d => geometry(d).x).attr("y", d => geometry(d).y);
     });
   }
 

@@ -1,6 +1,7 @@
 /**
- * A loop is a repeated transition to a tool already present in the ordered
- * sequence (e.g. A -> B -> A). This is an observed revisit, NOT proof of
+ * A loop closes when the next tool is already on the active path.
+ * Erase the closed suffix so a completed cycle is counted once, not again
+ * on every subsequent revisit. This is an observed revisit, NOT proof of
  * nested tool invocation or a runtime dependency cycle.
  */
 const DEFAULT_THRESHOLDS = Object.freeze({ toolCount: 10, loopCount: 3 });
@@ -25,25 +26,34 @@ function analyzeChain(calls, options = {}) {
   const ordered = [...calls].sort((a, b) =>
     new Date(a.timestamp) - new Date(b.timestamp)
   );
-  const seen = new Map();
+  const path = [];
+  const active = new Map();
+  const unique = new Set();
   const loops = [];
   ordered.forEach((call, index) => {
-    // A revisit is counted once per transition, rather than once per
-    // repeated tool name; consecutive A->A is a self-loop.
-    const firstIndex = seen.get(call.tool);
-    if (firstIndex !== undefined) {
+    unique.add(call.tool);
+    const position = active.get(call.tool);
+    if (position !== undefined) {
       loops.push({
         index,
-        previousIndex: firstIndex,
+        previousIndex: path[position].index,
         tool: call.tool,
+        sourceTool: ordered[index - 1].tool,
         count: loops.length + 1,
       });
+      // Retain the anchor, erase the closed suffix, and start again there.
+      while (path.length > position + 1) {
+        active.delete(path.pop().tool);
+      }
+      path[position].index = index;
+    } else {
+      active.set(call.tool, path.length);
+      path.push({ tool: call.tool, index });
     }
-    seen.set(call.tool, index);
   });
-  // Number of actual tool-call nodes, including revisits (not unique tools).
+  // Actual invocation count (not the number of distinct topology nodes).
   const toolCount = ordered.length;
-  const uniqueToolCount = seen.size;
+  const uniqueToolCount = unique.size;
   const loopCount = loops.length;
   return {
     toolCount,

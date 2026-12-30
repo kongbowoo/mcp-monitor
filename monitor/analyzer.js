@@ -17,6 +17,7 @@ class Analyzer {
     const sessions = new Map();
     calls.forEach((call) => {
       const sessionId = call.context?.sessionId;
+      if (!sessionId) return;
       if (!sessions.has(sessionId)) {
         sessions.set(sessionId, []);
       }
