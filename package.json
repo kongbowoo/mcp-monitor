@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "nodemon server/index.js",
-    "test": "node test/run-tests.js",
+    "test": "node test/chain-detection.test.js && node test/run-tests.js",
     "report": "node monitor/reporter.js",
     "clear": "node monitor/clear-data.js",
     "format": "prettier --write \"**/*.{js,json,html,css}\""
