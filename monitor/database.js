@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { analyzeChain } = require("./chain-detection");
 
 const DATA_DIR = path.join(__dirname, "..", "data");
 const CALLS_FILE = path.join(DATA_DIR, "calls.json");
@@ -168,12 +169,13 @@ class Database {
   /**
    * 获取调用关系图数据
    */
-  getGraphData(sessionId = null) {
+  getGraphData(sessionId = null, options = {}) {
     // 当没有指定 sessionId 时，返回空数据
     if (!sessionId) {
       return {
         nodes: [],
         links: [],
+        analysis: null,
       };
     }
 
@@ -199,6 +201,9 @@ class Database {
       calls.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
     });
 
+    const analysis = analyzeChain(sessions.get(sessionId) || [], options);
+    const loopsByIndex = new Map(analysis.loops.map((loop) => [loop.index, loop]));
+
     // 为每个会话创建拓扑链路
     sessions.forEach((calls, callSessionId) => {
       // 添加会话节点
@@ -223,6 +228,8 @@ class Database {
           server: call.server,
           sessionId: callSessionId,
           timestamp: call.timestamp,
+          loop: loopsByIndex.has(index),
+          loopNumber: loopsByIndex.get(index)?.count || 0,
         });
         nodes.get(callSessionId).tools.add(call.tool);
       });
@@ -256,6 +263,8 @@ class Database {
             count: 1,
             type: "followedBy",
             timestamp: nextCall.timestamp,
+            isLoop: loopsByIndex.has(i + 1),
+            loopNumber: loopsByIndex.get(i + 1)?.count || 0,
           });
         }
       }
@@ -271,6 +280,7 @@ class Database {
     return {
       nodes: Array.from(nodes.values()),
       links: Array.from(links.values()),
+      analysis,
     };
   }
 

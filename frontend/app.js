@@ -15,6 +15,7 @@ class MCPMonitor {
       "#fed6e3",
     ];
     this.currentSessionId = null; // 当前选中的 session ID
+    this.thresholds = { toolCount: 10, loopCount: 3 };
     this.init();
   }
 
@@ -25,6 +26,17 @@ class MCPMonitor {
   }
 
   setupEventListeners() {
+    document.getElementById("applyThresholds").addEventListener("click", () => {
+      const toolCount = Number(document.getElementById("toolThreshold").value);
+      const loopCount = Number(document.getElementById("loopThreshold").value);
+      if (![toolCount, loopCount].every(n => Number.isSafeInteger(n) && n >= 1 && n <= 100000)) {
+        this.showMessage("阈值必须是 1 到 100000 之间的整数", "error");
+        return;
+      }
+      this.thresholds = { toolCount, loopCount };
+      this.loadAllData();
+    });
+
     // 刷新按钮
     document.getElementById("refreshBtn").addEventListener("click", () => {
       this.loadAllData();
@@ -48,11 +60,15 @@ class MCPMonitor {
     }, 30000);
   }
 
+  thresholdQuery() {
+    return `toolCount=${this.thresholds.toolCount}&loopCount=${this.thresholds.loopCount}`;
+  }
+
   async loadSessionGraph(sessionId) {
     this.currentSessionId = sessionId;
     try {
       const response = await fetch(
-        `${this.baseUrl}/graph?sessionId=${sessionId}`,
+        `${this.baseUrl}/graph?sessionId=${encodeURIComponent(sessionId)}&${this.thresholdQuery()}`,
       );
       const data = await response.json();
 
@@ -71,7 +87,7 @@ class MCPMonitor {
     if (!this.currentSessionId) return;
     try {
       const response = await fetch(
-        `${this.baseUrl}/graph?sessionId=${this.currentSessionId}`,
+        `${this.baseUrl}/graph?sessionId=${encodeURIComponent(this.currentSessionId)}&${this.thresholdQuery()}`,
       );
       const data = await response.json();
 
@@ -90,6 +106,7 @@ class MCPMonitor {
         this.loadCalls(),
         this.loadPerformance(),
         this.loadUsagePatterns(),
+        this.loadAnomalousChains(),
       ]);
 
       // 如果没有选中会话，则默认加载第一个会话的调用关系图
@@ -111,6 +128,30 @@ class MCPMonitor {
     } catch (error) {
       console.error("Error loading data:", error);
       this.showMessage("加载数据失败", "error");
+    }
+  }
+
+  async loadAnomalousChains() {
+    try {
+      const response = await fetch(`${this.baseUrl}/anomalous-chains?${this.thresholdQuery()}`);
+      const data = await response.json();
+      if (!data.success) throw new Error(data.error);
+      const container = document.getElementById("anomalousChains");
+      container.replaceChildren();
+      if (!data.data.length) {
+        container.textContent = "当前阈值下没有异常调用链";
+        return;
+      }
+      data.data.forEach(chain => {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "anomaly-entry";
+        item.textContent = `Session ${chain.sessionId}：工具调用 ${chain.toolCount} 次，环路 ${chain.loopCount} 次（点击查看链路）`;
+        item.addEventListener("click", () => this.loadSessionGraph(chain.sessionId));
+        container.appendChild(item);
+      });
+    } catch (error) {
+      console.error("Error loading anomalous chains:", error);
     }
   }
 
@@ -451,6 +492,16 @@ class MCPMonitor {
     const height = 400;
     const padding = 50; // 边界 padding
 
+    const analysis = graphData.analysis;
+    const summary = document.getElementById("chainSummary");
+    if (analysis) {
+      summary.textContent = `调用 ${analysis.toolCount} 次 · 不同工具 ${analysis.uniqueToolCount} 个 · 环路 ${analysis.loopCount} 次 · ${analysis.isAnomalous ? "异常调用" : "正常"}`;
+      summary.className = analysis.isAnomalous ? "chain-anomaly" : "";
+    } else {
+      summary.textContent = "请选择会话";
+      summary.className = "";
+    }
+
     const g = svg.append("g");
 
     // 为工具节点分配不同的颜色
@@ -513,12 +564,14 @@ class MCPMonitor {
       .append("line")
       .attr("stroke", (d) => {
         if (d.type === "starts") return "#667eea";
+        if (d.isLoop) return "#dc2626";
         if (d.type === "followedBy") return "#f093fb";
         if (d.type === "runsOn") return "#4facfe";
         return "#999";
       })
-      .attr("stroke-opacity", 0.6)
-      .attr("stroke-width", (d) => Math.sqrt(d.count) * 2);
+      .attr("stroke-opacity", (d) => d.isLoop ? 1 : 0.6)
+      .attr("stroke-dasharray", (d) => d.isLoop ? "6,4" : null)
+      .attr("stroke-width", (d) => d.isLoop ? 3.5 : Math.sqrt(d.count) * 2);
 
     // 绘制节点
     const node = g
@@ -528,6 +581,8 @@ class MCPMonitor {
       .enter()
       .append("circle")
       .attr("r", 15) // 所有节点大小一致
+      .attr("stroke", d => d.loop ? "#dc2626" : "none")
+      .attr("stroke-width", d => d.loop ? 3 : 0)
       .attr("fill", (d) => {
         if (d.type === "server") return "#667eea";
         if (d.type === "session") return "#f093fb";
@@ -553,7 +608,7 @@ class MCPMonitor {
       .text((d) => {
         // 工具节点显示工具名 + 调用次数
         if (d.type === "tool") {
-          return `${d.label} (${d.count})`;
+          return `${d.label} (${d.count})${d.loop ? ` ↻${d.loopNumber}` : ""}`;
         }
         return d.label;
       })
@@ -592,7 +647,9 @@ class MCPMonitor {
       linkLabels
         .attr("x", (d) => (d.source.x + d.target.x) / 2)
         .attr("y", (d) => (d.source.y + d.target.y) / 2)
-        .text((d) => d.count);
+        .text((d) => d.isLoop ? `↻ ${d.loopNumber}` : d.count)
+        .style("fill", d => d.isLoop ? "#b91c1c" : "#666")
+        .style("font-weight", d => d.isLoop ? "bold" : "normal");
     });
   }
 

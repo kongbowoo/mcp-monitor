@@ -5,6 +5,12 @@ const path = require("path");
 
 const Database = require("../monitor/database");
 const Analyzer = require("../monitor/analyzer");
+const { normalizeThresholds } = require("../monitor/chain-detection");
+
+function getThresholds(query) {
+  return normalizeThresholds({ toolCount: query.toolCount, loopCount: query.loopCount });
+}
+
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -187,13 +193,13 @@ app.get("/api/stats", (req, res) => {
 app.get("/api/graph", (req, res) => {
   try {
     const sessionId = req.query.sessionId;
-    const graphData = db.getGraphData(sessionId);
+    const graphData = db.getGraphData(sessionId, getThresholds(req.query));
     res.json({
       success: true,
       data: graphData,
     });
   } catch (error) {
-    res.status(500).json({
+    res.status(error instanceof RangeError ? 400 : 500).json({
       success: false,
       error: error.message,
     });
@@ -203,16 +209,25 @@ app.get("/api/graph", (req, res) => {
 // 获取调用链分析
 app.get("/api/chains", (req, res) => {
   try {
-    const chains = analyzer.getCallChains();
+    const chains = analyzer.getCallChains(getThresholds(req.query));
     res.json({
       success: true,
       data: chains,
     });
   } catch (error) {
-    res.status(500).json({
+    res.status(error instanceof RangeError ? 400 : 500).json({
       success: false,
       error: error.message,
     });
+  }
+});
+
+// 获取异常调用链
+app.get("/api/anomalous-chains", (req, res) => {
+  try {
+    res.json({ success: true, data: analyzer.getAnomalousChains(getThresholds(req.query)) });
+  } catch (error) {
+    res.status(error instanceof RangeError ? 400 : 500).json({ success: false, error: error.message });
   }
 });
 

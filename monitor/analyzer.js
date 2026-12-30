@@ -1,4 +1,5 @@
 const Database = require("./database");
+const { analyzeChain } = require("./chain-detection");
 
 class Analyzer {
   constructor() {
@@ -9,7 +10,7 @@ class Analyzer {
    * 获取调用链分析
    * 尝试找出同一会话中工具调用的顺序关系
    */
-  getCallChains() {
+  getCallChains(options = {}) {
     const calls = this.db.getAllCalls();
 
     // 按会话和时间分组
@@ -45,6 +46,7 @@ class Analyzer {
           timestamp: call.timestamp,
           duration: call.duration,
         })),
+        ...analyzeChain(sessionCalls, options),
         totalDuration: sessionCalls.reduce(
           (sum, call) => sum + (call.duration || 0),
           0,
@@ -58,6 +60,10 @@ class Analyzer {
     chains.sort((a, b) => b.calls.length - a.calls.length);
 
     return chains;
+  }
+
+  getAnomalousChains(options = {}) {
+    return this.getCallChains(options).filter((chain) => chain.isAnomalous);
   }
 
   /**

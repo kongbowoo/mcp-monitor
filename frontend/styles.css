@@ -521,3 +521,11 @@ canvas {
   background-color: white;
   border-left: 2px solid #e2e8f0;
 }
+
+/* Call-chain anomaly controls and loop highlights */
+.chain-controls { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin:12px 0; font-size:13px; }
+.chain-controls label { display:flex; align-items:center; gap:6px; }
+.chain-controls input { width:76px; padding:6px; border:1px solid #cbd5e0; border-radius:5px; }
+.chain-anomaly { color:#b91c1c; font-weight:700; }
+.anomaly-entry { display:block; width:100%; text-align:left; border:1px solid #fecaca; background:#fff7f7; color:#7f1d1d; padding:10px; margin:6px 0; border-radius:6px; cursor:pointer; overflow-wrap:anywhere; }
+.anomaly-entry:hover { background:#fee2e2; }
