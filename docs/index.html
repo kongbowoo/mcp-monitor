@@ -1,0 +1,74 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MCP Monitor 演示</title><style>body{font:16px system-ui;max-width:960px;margin:32px auto;padding:16px;color:#243247}input,button,select{font:inherit;padding:8px;margin:5px}svg{width:100%;background:#f8fafc}#result{font-weight:bold}</style><h1>MCP Monitor · 模拟验证</h1><p>独立演示，不采集真实调用。</p><label>工具调用阈值 <input id="t" type="number" min="1" max="100000" value="10"></label><label>环路阈值 <input id="l" type="number" min="1" max="100000" value="3"></label><button id="save">保存阈值</button><p><select id="scenario"><option value="2">少量环路</option><option value="5" selected>异常环路</option><option value="0">无环路</option></select><button id="generate">生成模拟数据</button><button id="clear">清除</button></p><p id="result"></p><p id="sequence"></p><svg id="graph" viewBox="0 0 600 240"></svg><script>/**
+ * A loop closes when the next tool is already on the active path.
+ * Erase the closed suffix so a completed cycle is counted once, not again
+ * on every subsequent revisit. This is an observed revisit, NOT proof of
+ * nested tool invocation or a runtime dependency cycle.
+ */
+const DEFAULT_THRESHOLDS = Object.freeze({ toolCount: 10, loopCount: 3 });
+
+function normalizeThresholds(options = {}) {
+  const read = (value, fallback) => {
+    if (value === undefined || value === null || value === "") return fallback;
+    const number = Number(value);
+    if (!Number.isSafeInteger(number) || number < 1 || number > 100000) {
+      throw new RangeError("阈值必须是 1 到 100000 之间的整数");
+    }
+    return number;
+  };
+  return {
+    toolCount: read(options.toolCount, DEFAULT_THRESHOLDS.toolCount),
+    loopCount: read(options.loopCount, DEFAULT_THRESHOLDS.loopCount),
+  };
+}
+
+function analyzeChain(calls, options = {}) {
+  const thresholds = normalizeThresholds(options);
+  const ordered = [...calls].sort((a, b) =>
+    new Date(a.timestamp) - new Date(b.timestamp)
+  );
+  const path = [];
+  const active = new Map();
+  const unique = new Set();
+  const loops = [];
+  ordered.forEach((call, index) => {
+    unique.add(call.tool);
+    const position = active.get(call.tool);
+    if (position !== undefined) {
+      loops.push({
+        index,
+        previousIndex: path[position].index,
+        tool: call.tool,
+        sourceTool: ordered[index - 1].tool,
+        count: loops.length + 1,
+      });
+      // Retain the anchor, erase the closed suffix, and start again there.
+      while (path.length > position + 1) {
+        active.delete(path.pop().tool);
+      }
+      path[position].index = index;
+    } else {
+      active.set(call.tool, path.length);
+      path.push({ tool: call.tool, index });
+    }
+  });
+  // Actual invocation count (not the number of distinct topology nodes).
+  const toolCount = ordered.length;
+  const uniqueToolCount = unique.size;
+  const loopCount = loops.length;
+  return {
+    toolCount,
+    uniqueToolCount,
+    loopCount,
+    loops,
+    thresholds,
+    // "超过" means strictly greater, with AND rather than OR.
+    isAnomalous:
+      toolCount > thresholds.toolCount &&
+      loopCount > thresholds.loopCount,
+  };
+}
+
+
+const el=id=>document.getElementById(id);let calls=[];let thresholds=DEFAULT_THRESHOLDS;try{thresholds=normalizeThresholds(JSON.parse(localStorage.getItem("mcpThresholds")||"{}"))}catch(e){}el("t").value=thresholds.toolCount;el("l").value=thresholds.loopCount;
+function render(){const a=analyzeChain(calls,thresholds);el("result").textContent=calls.length?"调用 "+a.toolCount+" 次，环路 "+a.loopCount+" 次："+(a.isAnomalous?"异常调用":"正常调用"):"暂无模拟数据";el("result").style.color=a.isAnomalous?"#dc2626":"#166534";el("sequence").textContent=calls.map(c=>c.tool).join(" → ");const edges=new Map();const closures=new Set(a.loops.map(x=>x.index));calls.forEach((c,i)=>{const s=i?calls[i-1].tool:"Session";const k=s+"-"+c.tool;const e=edges.get(k)||{s,t:c.tool,n:0,l:0};e.n++;if(closures.has(i))e.l++;edges.set(k,e)});const pos={Session:65,A:225,B:385,C:535};let svg='<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#64748b"/></marker><marker id="red" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#dc2626"/></marker></defs>';for(const e of edges.values()){const x=pos[e.s],y=pos[e.t],dir=Math.sign(y-x),bend=e.s==="A"&&e.t==="B"?-55:e.s==="B"&&e.t==="A"?55:0;const color=e.l?"#dc2626":"#64748b";svg+='<path d="M'+(x+dir*25)+' 120 Q'+((x+y)/2)+' '+(120+bend)+' '+(y-dir*25)+' 120" fill="none" stroke="'+color+'" stroke-width="2" '+(e.l?'stroke-dasharray="5 4"':'')+' marker-end="url(#'+(e.l?'red':'arrow')+')"/><text x="'+((x+y)/2)+'" y="'+(110+bend/2)+'" fill="'+color+'" text-anchor="middle">'+e.n+(e.l&&e.l!==e.n?' (环路 '+e.l+')':'')+'</text>'}if(calls.length)for(const n of ["Session",...new Set(calls.map(c=>c.tool))])svg+='<circle cx="'+pos[n]+'" cy="120" r="24" fill="#dbeafe" stroke="#64748b"/><text x="'+pos[n]+'" y="125" text-anchor="middle" font-size="12">'+n+'</text>';el("graph").innerHTML=svg}
+el("save").onclick=()=>{try{thresholds=normalizeThresholds({toolCount:el("t").value,loopCount:el("l").value});localStorage.setItem("mcpThresholds",JSON.stringify(thresholds));render()}catch(e){alert(e.message)}};el("generate").onclick=()=>{const n=Number(el("scenario").value);const seq=["A"];for(let i=0;i<n;i++)seq.push("B","A");seq.push("C");calls=seq.map((tool,i)=>({tool,timestamp:new Date(i*1000).toISOString()}));render()};el("clear").onclick=()=>{calls=[];render()};el("generate").click();</script></html>
