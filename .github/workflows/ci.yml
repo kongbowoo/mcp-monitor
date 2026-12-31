@@ -1,0 +1,26 @@
+name: MCP Monitor CI
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - run: npm test
+      - name: Verify service
+        run: |
+          npm start > /tmp/mcp-monitor.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true; cat /tmp/mcp-monitor.log' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://localhost:3000/api/health
+          curl -fsS 'http://localhost:3000/api/anomalous-chains?toolCount=10&loopCount=3'
+          curl -fsS http://localhost:3000/ > /tmp/mcp-monitor.html
+          grep -q 'applyThresholds' /tmp/mcp-monitor.html
